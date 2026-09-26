@@ -1,0 +1,32 @@
+text,panel,font_size_pt,nearest_line,minimum_line_clearance_pt,nearest_border,minimum_border_clearance_pt,status
+(a) Request-aware reuse and commit,a,8.2,Foreground DIV to Background active,24.761,Foreground DIV,6.721,PASS
+Foreground DIV,a,7.4,Foreground DIV to Background active,5.14,Foreground DIV,5.1,PASS
+Background active,a,7.4,Background active to Result retained,5.14,Background active,5.1,PASS
+Result retained,a,7.4,Result retained to Return / reissue,5.14,Result retained,5.1,PASS
+Return / reissue,a,7.4,Return / reissue to Consume,5.14,Return / reissue,5.1,PASS
+Consume,a,7.4,Consume to Clear,5.14,Consume,5.1,PASS
+Clear,a,7.4,Consume to Clear head,5.5,Clear,5.1,PASS
+IRQ,a,7.0,Foreground DIV to Background active head,8.538,Foreground DIV,4.6,PASS
+done,a,7.0,Background active to Result retained head,8.538,Background active,4.6,PASS
+mret,a,7.0,Result retained to Return / reissue head,8.599,Result retained,5.1,PASS
+consume,a,7.0,Consume to Clear head,8.5,Consume,3.6,PASS
+on acceptance,a,6.8,mismatch invalid fallback,7.14,Return / reissue,7.6,PASS
+Request identity,a,6.9,live result into selector,13.533,request metadata,4.61,PASS
+"(PC, op, A, B)",a,6.8,live result into selector,14.175,request metadata,10.235,PASS
+Lifecycle ctrl.,a,6.8,metadata to eligibility,9.59,request metadata,5.61,PASS
+Eligible request?,a,7.0,metadata to eligibility head,4.75,eligibility decision,4.34,PASS
+match + available,a,6.8,eligibility controls selector,6.098,eligibility decision,5.309,PASS
+Live result,a,7.0,live result into selector,6.456,live result source,6.11,PASS
+Retained,a,7.0,retained result into selector,9.134,retained result source,3.59,PASS
+result,a,7.0,retained result into selector,13.746,retained result source,4.09,PASS
+Normal recompute,a,7.0,mismatch invalid fallback head,12.625,normal recompute fallback,5.11,PASS
+mismatch / invalid,a,6.8,mismatch invalid fallback,3.64,normal recompute fallback,6.61,PASS
+(b) Same-FU contention,b,8.2,contention branch,19.89,panel separator,5.975,PASS
+ISR requests DIV/REM,b,7.5,contention branch,6.14,panel separator,20.225,PASS
+$K=4$,b,7.0,finish background to ISR head,58.521,panel separator,20.225,PASS
+$N_{\mathrm{rem}}\leq K$,b,7.0,finish background case head,6.0,panel separator,36.025,PASS
+finish background,b,7.0,finish background to ISR,12.738,panel separator,36.225,PASS
+ISR DIV/REM,b,7.0,finish background to ISR head,9.0,panel separator,36.225,PASS
+$N_{\mathrm{rem}}>K$,b,7.0,abandon background case head,6.0,panel separator,57.025,PASS
+abandon background,b,7.0,abandon background to ISR,4.925,panel separator,57.225,PASS
+ISR DIV/REM,b,7.0,abandon background to ISR head,9.0,panel separator,57.225,PASS

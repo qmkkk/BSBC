@@ -1,0 +1,162 @@
+diff --git a/rtl/cv32e40p_alu.sv b/rtl/cv32e40p_alu.sv
+index 0775d97..fdfb7db 100644
+--- a/rtl/cv32e40p_alu.sv
++++ b/rtl/cv32e40p_alu.sv
+@@ -935,6 +935,12 @@ module cv32e40p_alu
+   bg_state_e   bg_state_q, bg_state_d;
+   logic [31:0] bg_pc_q, bg_pc_d;  // owner PC of the detached instruction
+   logic [31:0] bg_result_q;       // retained payload
++  // B2 (Golden Properties): original request identity (op type + operands),
++  // captured at the detach-accept cycle for the equivalence check.
++  logic [31:0] bg_op_a_q, bg_op_a_d;
++  logic [31:0] bg_op_b_q, bg_op_b_d;
++  logic [ 1:0] bg_op_q,   bg_op_d;
++  logic        bg_req_mism;  // same-PC base-level request that is NOT equivalent
+   logic        bg_valid_q, bg_valid_d;  // retained payload is valid
+   logic [1:0]  bg_ntrap_q, bg_ntrap_d;  // 1 = the episode's own trap layer
+   logic        bg_issue_q, bg_issue_d;  // divider took over the FG request
+@@ -1073,8 +1079,20 @@ module cv32e40p_alu
+   // above the base level the current EX DIV/REM at the same PC is a NEW
+   // request (e.g. the second ISR's own helper call) and must go through the
+   // ordinary accept/wait path instead of consuming the retained payload.
++  // B2: consume eligibility additionally requires the EX request to be
++  // EQUIVALENT to the saved request (same op type and operand values).  A
++  // non-equivalent same-PC request at the base trap level (bg_req_mism)
++  // invalidates the episode and computes normally with the current operands.
+   assign bg_same          = div_valid & bg_after_mret_q &
+-                            (bg_ntrap_q == 2'd1) & (pc_i == bg_pc_q);
++                            (bg_ntrap_q == 2'd1) & (pc_i == bg_pc_q) &
++                            (operator_i[1:0] == bg_op_q) &
++                            (operand_a_i == bg_op_a_q) &
++                            (operand_b_i == bg_op_b_q);
++  assign bg_req_mism      = div_valid & bg_after_mret_q &
++                            (bg_ntrap_q == 2'd1) & (pc_i == bg_pc_q) &
++                            ((operator_i[1:0] != bg_op_q) |
++                             (operand_a_i != bg_op_a_q) |
++                             (operand_b_i != bg_op_b_q));
+   assign bg_consume_armed = bg_same & (bg_valid_q | div_finish);
+   // slot release + result delivery happen only on real EX acceptance
+   assign bg_consume       = bg_consume_armed & ex_accept_i;
+@@ -1133,10 +1151,21 @@ module cv32e40p_alu
+   end
+   // fail-safe: dret/uret are not part of the mret bookkeeping
+   assign bg_fault     = bg_xret_i & bg_active_q;
+-  assign bg_kill      = bg_ret_mism | bg_overflow | bg_fault | bg_abandon_now | bg_consume;
+-  // abort the divider only while it still owns *detached* work; an operation
+-  // already taken over by the foreground (bg_issue_q) must complete
+-  assign bg_abort_stale = (bg_ret_mism | bg_overflow | bg_fault | bg_abandon_now) & ~bg_issue_q;
++  assign bg_kill      = bg_ret_mism | bg_overflow | bg_fault | bg_abandon_now |
++                        bg_consume | bg_req_mism;
++  // B2-late (external acceptance): a kill that tears the episode down while
++  // the divider is STILL computing the detached request must also terminate
++  // that stale computation (single-divider ownership).  The divider's Abort
++  // path discards the in-flight division and, if a new EX request is already
++  // waiting (InVld), accepts it immediately (LoadEn -> DIVIDE) so that the
++  // pipeline can only ever commit that new operation's own result.  The
++  // consume release needs no abort (its result is captured/delivered); an
++  // operation already taken over by the foreground (bg_issue_q) must complete
++  // instead of being killed.  div_finish is included because a kill during
++  // FINISH would otherwise leave the old result exposed to the next EX
++  // handshake after the episode goes IDLE.
++  assign bg_abort_stale = (bg_kill & ~bg_consume) & ~bg_issue_q &
++                          (div_busy | div_finish);
+ 
+   //////////////////////////////////////////////////////////////////////////
+   // R12: episode next-state (single combinational priority list; every
+@@ -1148,6 +1177,9 @@ module cv32e40p_alu
+     bg_valid_d = bg_valid_q;
+     bg_ntrap_d = bg_ntrap_q;
+     bg_issue_d = bg_issue_q;
++    bg_op_a_d  = bg_op_a_q;  // B2: default-hold the request identity
++    bg_op_b_d  = bg_op_b_q;
++    bg_op_d    = bg_op_q;
+     bg_capture = 1'b0;
+ 
+     // divider issue tracking: the foreground request was accepted
+@@ -1180,12 +1212,18 @@ module cv32e40p_alu
+       bg_valid_d = 1'b0;
+       bg_ntrap_d = 2'd1;
+       bg_issue_d = 1'b0;
++      bg_op_a_d  = operand_a_i;   // B2: capture the original request identity
++      bg_op_b_d  = operand_b_i;
++      bg_op_d    = operator_i[1:0];
+     end else if (bg_kill) begin
+       bg_state_d = BG_IDLE;
+       bg_valid_d = 1'b0;
+       bg_ntrap_d = 2'd0;
+       bg_pc_d    = '0;   // GR15: no stale owner PC in IDLE
+       bg_issue_d = 1'b0; // GR15: no stale takeover flag in IDLE
++      bg_op_a_d  = '0;   // GR15: no stale request identity in IDLE
++      bg_op_b_d  = '0;
++      bg_op_d    = 2'b0;
+     end else if (bg_ret_match) begin
+       bg_state_d = BG_CONSUME;
+     end else if (bg_capture) begin
+@@ -1201,6 +1239,9 @@ module cv32e40p_alu
+       bg_valid_q  <= 1'b0;
+       bg_ntrap_q  <= 2'd0;
+       bg_issue_q  <= 1'b0;
++      bg_op_a_q   <= '0;
++      bg_op_b_q   <= '0;
++      bg_op_q     <= 2'b0;
+     end else begin
+       bg_state_q  <= bg_state_d;
+       bg_pc_q     <= bg_pc_d;
+@@ -1210,6 +1251,9 @@ module cv32e40p_alu
+       bg_valid_q  <= bg_capture ? 1'b1 : bg_valid_d;
+       bg_ntrap_q  <= bg_ntrap_d;
+       bg_issue_q  <= bg_issue_d;
++      bg_op_a_q   <= bg_op_a_d;
++      bg_op_b_q   <= bg_op_b_d;
++      bg_op_q     <= bg_op_d;
+     end
+   end
+ 
+@@ -1226,4 +1270,47 @@ module cv32e40p_alu
+   assign bg_active_o  = bg_active_q;
+   assign bg_detach_o  = bg_start_ok;
+ 
++
++`ifdef CV32E40P_ASSERT_ON
++  // ------------------------------------------------------------------
++  // BSBC Golden-Property assertions (P1-P22 evidence chain; Verilator/SVA)
++  // These pin the mechanisms' key invariants on every cycle.
++  // ------------------------------------------------------------------
++  // P2/P6/P11: consume eligibility requires base-level identity AND request
++  // equivalence (op type + operands); a non-equivalent request is never a
++  // consumer and never selects the payload.
++  a_gp_same_equiv: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_same |-> (bg_ntrap_q == 2'd1) && (bg_after_mret_q) &&
++                 (operator_i[1:0] == bg_op_q) &&
++                 (operand_a_i == bg_op_a_q) && (operand_b_i == bg_op_b_q));
++  a_gp_reqmism_no_consume: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_req_mism |-> !bg_consume_armed);
++  a_gp_reqmism_no_sel: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_req_mism |-> !bg_result_sel);
++  // P6: armed requires identity + payload/finish; consume requires armed +
++  // EX acceptance (commit gating).
++  a_gp_armed: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_consume_armed |-> bg_same && (bg_valid_q || div_finish));
++  a_gp_consume: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_consume |-> bg_consume_armed && ex_accept_i);
++  a_gp_sel_valid: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_result_sel |-> bg_valid_q);
++  // P5/P17: an IDLE episode carries no payload, depth, identity or takeover.
++  a_gp_idle_clean: assert property (@(posedge clk) disable iff (!rst_n)
++      (bg_state_q == BG_IDLE) |-> !bg_valid_q && (bg_ntrap_q == 2'd0) &&
++                              (bg_issue_q == 1'b0));
++  // P13: a non-equivalent base-level same-PC request invalidates the episode.
++  a_gp_reqmism_kill: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_req_mism |-> bg_kill);
++  // P14: the depth counter never exceeds the supported maximum.
++  a_gp_depth_bound: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_ntrap_q <= BG_NTRAP_MAX);
++  // B2-late: request mismatch while the divider still owns the detached
++  // computation must abort it (single-divider ownership; P11/P20).
++  a_gp_mismatch_aborts: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_req_mism & (div_busy | div_finish) & ~bg_issue_q |-> bg_abort_stale);
++  // B2-late: the consume release never aborts the divider.
++  a_gp_abort_not_consume: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_abort_stale |-> !bg_consume);
++`endif
+ endmodule

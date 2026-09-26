@@ -1,0 +1,13 @@
+case,config,op,isr,v,rounds,hw_irq_to_isr_min,hw_irq_to_isr_med,hw_irq_to_isr_max,hw_irq_to_ack_min,hw_irq_to_ack_med,hw_irq_to_ack_max,hw_ep_span_min,hw_ep_span_med,hw_ep_span_max,fg_loaden_min,fg_loaden_max,isr_loaden_min,isr_loaden_max,detach_max,capture_max,consume_max,abandon_max,abort_max,fw_lat_min,fw_lat_med,fw_lat_max,fw_resume_min,fw_resume_med,fw_resume_max,fails
+collision_retain,B0,0,0,8,3,34,34,34,1,1,1,112,112,112,1,1,0,0,0,0,0,0,0,56,56,56,23,23,23,0
+collision_retain,B1MIN,0,0,8,3,5,5,5,1,1,1,117,117,117,2,2,0,0,0,0,0,0,1,27,27,27,57,57,57,0
+collision_retain,BSBC,0,0,8,3,5,5,5,1,1,1,84,84,84,1,1,0,0,1,1,1,0,0,27,27,27,24,24,24,0
+contention_abandon,B0,0,3,6,3,36,36,36,1,1,1,145,145,145,1,1,1,1,0,0,0,0,0,56,56,56,23,23,23,0
+contention_abandon,B1MIN,0,3,6,3,5,5,5,1,1,1,148,148,148,2,2,1,1,0,0,0,0,1,25,25,25,57,57,57,0
+contention_abandon,BSBC,0,3,6,3,5,5,5,1,1,1,148,148,148,2,2,1,1,1,0,0,1,0,25,25,25,57,57,57,0
+medium_divide_collision,B0,3,0,16,3,25,25,25,1,1,1,114,114,114,1,1,0,0,0,0,0,0,0,55,55,55,26,26,26,0
+medium_divide_collision,B1MIN,3,0,16,3,5,5,5,1,1,1,122,122,122,2,2,0,0,0,0,0,0,1,35,35,35,54,54,54,0
+medium_divide_collision,BSBC,3,0,16,3,5,5,5,1,1,1,95,95,95,1,1,0,0,1,1,1,0,0,35,35,35,27,27,27,0
+neutral_early_irq,B0,0,0,2,3,5,5,5,1,1,1,113,113,113,1,1,0,0,0,0,0,0,0,21,21,21,59,59,59,0
+neutral_early_irq,B1MIN,0,0,2,3,5,5,5,1,1,1,113,113,113,1,1,0,0,0,0,0,0,0,21,21,21,59,59,59,0
+neutral_early_irq,BSBC,0,0,2,3,5,5,5,1,1,1,113,113,113,1,1,0,0,0,0,0,0,0,21,21,21,59,59,59,0

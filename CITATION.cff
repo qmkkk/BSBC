@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this artifact, please cite the associated paper."
+title: "BSBC: Bounded Single-FU Background Continuation for Long-Latency Division Across Interrupts in RISC-V Processors"
+type: software
+authors:
+  - family-names: He
+    given-names: Tianyu
+  - family-names: Ma
+    given-names: Yunhao
+  - family-names: Yan
+    given-names: Qixuan
+  - family-names: Zhang
+    given-names: Rundong
+repository-code: "https://github.com/qmkkk/BSBC"
+url: "https://github.com/qmkkk/BSBC"
+license: SHL-0.51
+date-released: 2026-09-26

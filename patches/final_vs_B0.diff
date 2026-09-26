@@ -1,0 +1,918 @@
+diff --git a/rtl/cv32e40p_alu.sv b/rtl/cv32e40p_alu.sv
+index aa900a7..fdfb7db 100644
+--- a/rtl/cv32e40p_alu.sv
++++ b/rtl/cv32e40p_alu.sv
+@@ -49,7 +49,30 @@ module cv32e40p_alu
+     output logic        comparison_result_o,
+ 
+     output logic ready_o,
+-    input  logic ex_ready_i
++    input  logic ex_ready_i,
++    // R04: EX acceptance independent of alu_ready (loop-free backpressure gate)
++    input  logic ex_accept_i,
++    // R03: trap-entry pulse from controller (IRQ/exception), for inner-trap depth
++    input  logic trap_enter_i,
++    // B1
++    input  logic abort_div_i,
++    output logic div_busy_o,
++    // BSBC: EX-current instruction PC + background-continuation start/end
++    input  logic [31:0] pc_i,
++    input  logic        bg_start_i,
++    input  logic        bg_mret_i,
++    input  logic        bg_xret_i,  // R12: dret/uret take the non-mret return path
++    input  logic [31:0] mepc_i,
++    // R12: EX instruction identity / divider accept / episode status, exported
++    // so the trap decision in the controller is not keyed on "divider busy".
++    output logic        div_in_ex_o,
++    output logic        div_loaden_o,
++    output logic        bg_active_o,
++    // R12-residual: one-cycle pulse when a detach is accepted; the detached
++    // DIV/REM has already been counted but will not retire (its execution is
++    // aborted and re-executed after the trap return), so the minstret counter
++    // is corrected by one.
++    output logic        bg_detach_o
+ );
+ 
+   logic [31:0] operand_a_rev;
+@@ -880,10 +903,62 @@ module cv32e40p_alu
+ 
+   logic [31:0] result_div;
+   logic        div_ready;
++  logic        div_busy;
++  logic        div_finish;
++  logic [ 5:0] div_remain;
++  logic        div_loaden;  // divider LoadEn: a request was accepted this cycle
+   logic        div_signed;
+   logic        div_op_a_signed;
+   logic [ 5:0] div_shift_int;
+ 
++  //////////////////////////////////////////////////////////////////////////
++  // BSBC: single-FU background continuation + one-entry result retention
++  //////////////////////////////////////////////////////////////////////////
++  // Episode lifecycle (R12: explicit state; no loose flag combination).
++  //
++  //   BG_IDLE    : no detached episode.
++  //   BG_RUN     : a trap detached the EX DIV/REM; the divider owns that work.
++  //   BG_HOLD    : the background result was captured (bg_valid_q = 1) and the
++  //                trap has not returned to bg_pc_q yet.
++  //   BG_CONSUME : the trap returned to bg_pc_q; the first DIV/REM re-executed
++  //                at that PC is the owner of the retained result.
++  //
++  // Teardown (invalidate / abandon / consume) is a single-cycle action, not a
++  // holding state, because it has no waiting condition.
++  typedef enum logic [1:0] {
++    BG_IDLE    = 2'd0,
++    BG_RUN     = 2'd1,
++    BG_HOLD    = 2'd2,
++    BG_CONSUME = 2'd3
++  } bg_state_e;
++
++  bg_state_e   bg_state_q, bg_state_d;
++  logic [31:0] bg_pc_q, bg_pc_d;  // owner PC of the detached instruction
++  logic [31:0] bg_result_q;       // retained payload
++  // B2 (Golden Properties): original request identity (op type + operands),
++  // captured at the detach-accept cycle for the equivalence check.
++  logic [31:0] bg_op_a_q, bg_op_a_d;
++  logic [31:0] bg_op_b_q, bg_op_b_d;
++  logic [ 1:0] bg_op_q,   bg_op_d;
++  logic        bg_req_mism;  // same-PC base-level request that is NOT equivalent
++  logic        bg_valid_q, bg_valid_d;  // retained payload is valid
++  logic [1:0]  bg_ntrap_q, bg_ntrap_d;  // 1 = the episode's own trap layer
++  logic        bg_issue_q, bg_issue_d;  // divider took over the FG request
++  logic        bg_same, bg_result_sel, bg_consume, bg_consume_armed;
++  logic        bg_abandon_now, bg_stall, bg_wait, bg_issue, bg_rdy_force;
++  // lifecycle events (single cycle)
++  logic        bg_capture, bg_kill, bg_abort_stale;
++  logic        bg_overflow_q;  // P0-1: registered depth-full trap arrival
++  logic        bg_ret_outer, bg_ret_match, bg_ret_mism;
++  logic        bg_overflow, bg_fault, bg_start_ok;
++  localparam logic [1:0] BG_NTRAP_MAX = 2'd3;  // supported nesting above the episode
++  localparam logic [5:0] BG_K = 6'd4;          // remaining-iteration threshold of the
++                                               // drain window (NOT a cycle bound)
++  // status aliases (also read by the R02-R04 unit benches)
++  logic        bg_active_q, bg_after_mret_q;
++  assign bg_active_q     = (bg_state_q != BG_IDLE);
++  assign bg_after_mret_q = (bg_state_q == BG_CONSUME);
++
+   assign div_signed = operator_i[0];
+ 
+   assign div_op_a_signed = operand_a_i[31] & div_signed;
+@@ -911,9 +986,17 @@ module cv32e40p_alu
+       .Res_DO(result_div),
+ 
+       // Hand-Shake
+-      .InVld_SI (div_valid),
+-      .OutRdy_SI(ex_ready_i),
+-      .OutVld_SO(div_ready)
++      // InVld is suppressed while the retained result is being handed over, so
++      // the consumer never re-enters the divider.
++      .InVld_SI (div_valid & ~bg_consume_armed),
++      .OutRdy_SI(ex_ready_i | bg_rdy_force),
++      .OutVld_SO(div_ready),
++      // B1 + BSBC
++      .Abort_SI (bg_abort_stale),
++      .Busy_SO  (div_busy),
++      .Finish_SO    (div_finish),
++      .Remaining_DO (div_remain),
++      .LoadEn_SO    (div_loaden)
+   );
+ 
+   ////////////////////////////////////////////////////////
+@@ -975,12 +1058,259 @@ module cv32e40p_alu
+       ALU_FF1, ALU_FL1, ALU_CLB, ALU_CNT: result_o = {26'h0, bitop_result[5:0]};
+ 
+       // Division Unit Commands
+-      ALU_DIV, ALU_DIVU, ALU_REM, ALU_REMU: result_o = result_div;
++      // R12: retained-data selection depends on identity + payload validity
++      // only (never on EX acceptance), so backpressure can not expose the
++      // divider's live result to the consumer.
++      ALU_DIV, ALU_DIVU, ALU_REM, ALU_REMU: result_o = bg_result_sel ? bg_result_q : result_div;
+ 
+       default: ;  // default case to suppress unique warning
+     endcase
+   end
+ 
+-  assign ready_o = div_ready;
++  //////////////////////////////////////////////////////////////////////////
++  // R12: detached-work flow control
++  //////////////////////////////////////////////////////////////////////////
++  // bg_same: the EX DIV/REM is the retained-result consumer: the trap has
++  // returned to the detached instruction's PC and this is a DIV/REM at exactly
++  // that PC inside the BG_CONSUME window.
++  // B1 (final-round external review): the consume window belongs to the
++  // ORIGINAL dynamic instance only at the base trap level.  A re-trap taken
++  // before the owner DIV re-enters EX raises the depth counter; while it is
++  // above the base level the current EX DIV/REM at the same PC is a NEW
++  // request (e.g. the second ISR's own helper call) and must go through the
++  // ordinary accept/wait path instead of consuming the retained payload.
++  // B2: consume eligibility additionally requires the EX request to be
++  // EQUIVALENT to the saved request (same op type and operand values).  A
++  // non-equivalent same-PC request at the base trap level (bg_req_mism)
++  // invalidates the episode and computes normally with the current operands.
++  assign bg_same          = div_valid & bg_after_mret_q &
++                            (bg_ntrap_q == 2'd1) & (pc_i == bg_pc_q) &
++                            (operator_i[1:0] == bg_op_q) &
++                            (operand_a_i == bg_op_a_q) &
++                            (operand_b_i == bg_op_b_q);
++  assign bg_req_mism      = div_valid & bg_after_mret_q &
++                            (bg_ntrap_q == 2'd1) & (pc_i == bg_pc_q) &
++                            ((operator_i[1:0] != bg_op_q) |
++                             (operand_a_i != bg_op_a_q) |
++                             (operand_b_i != bg_op_b_q));
++  assign bg_consume_armed = bg_same & (bg_valid_q | div_finish);
++  // slot release + result delivery happen only on real EX acceptance
++  assign bg_consume       = bg_consume_armed & ex_accept_i;
++  // data selection: pure function of identity + validity (BLOCKER-1 fix)
++  assign bg_result_sel    = bg_same & bg_valid_q;
++  // a foreground DIV/REM waits while the detached episode owns the divider
++  assign bg_wait          = div_valid & bg_active_q & ~bg_same;
++  // abandon the detached operation only while the divider still owns it
++  // (bg_issue_q = 0) and its remaining work exceeds the threshold
++  assign bg_abandon_now   = bg_wait & ~bg_issue_q & div_busy & (div_remain > BG_K);
++  // stall the foreground EX while the detached operation holds the divider
++  assign bg_stall         = bg_wait & ~bg_issue_q & (div_busy | div_finish);
++  // the divider accepted the waiting foreground request
++  assign bg_issue         = bg_wait & ~bg_issue_q & div_loaden;
++  // let the FSM leave FINISH while a foreground request waits (its result was
++  // captured into the retained entry in the same cycle)
++  assign bg_rdy_force     = bg_wait & ~bg_issue_q & div_finish;
++
++  //////////////////////////////////////////////////////////////////////////
++  // R12: lifecycle events and the single-cycle teardown actions
++  //////////////////////////////////////////////////////////////////////////
++  // start: only accepted when no episode is live and the divider actually
++  // owns work for the EX DIV/REM (defence in depth: the controller masks
++  // bg_start_o with ~bg_active_i and its detach term already includes
++  // busy|LoadEn).  A presented-but-not-accepted detach must not create an
++  // episode (GR2/GR6).
++  assign bg_start_ok  = bg_start_i & (bg_state_q == BG_IDLE) &
++                        (div_busy | div_loaden);
++  // outer (non-inner) return: the last mret of the trap sequence that owns the
++  // episode.  Inner returns only decrement the depth counter.
++  assign bg_ret_outer = bg_mret_i & bg_active_q & (bg_ntrap_q <= 2'd1);
++  assign bg_ret_match = bg_ret_outer & (mepc_i == bg_pc_q);
++  // P1-1: while the consume window is open, ANY return that does not
++  // land on the owner PC invalidates the episode.  A trap taken after
++  // the outer mret raises the trap-depth counter, so the redirecting
++  // return is classified as an "inner" one and the outer-only check
++  // would leave a valid slot with a foreign PC (stale-slot hazard).
++  assign bg_ret_mism  = bg_mret_i & bg_active_q &
++                        ((bg_ntrap_q <= 2'd1) | bg_after_mret_q) &
++                        (mepc_i != bg_pc_q);
++  // fail-safe: nesting beyond the supported depth is never silently saturated,
++  // the episode is torn down instead (the instruction is re-executed normally).
++  // P0-1: the tear-down (and the divider Abort it commands) is driven from a
++  // registered copy of this condition.  trap_enter_i is combinational from the
++  // controller, whose trap decision depends on ex_valid -> alu_ready ->
++  // div_ready -> Abort_SI; using the live signal here closed a combinational
++  // loop through the divider (Verilator UNOPTFLAT on bg_abort_stale).  The
++  // episode is torn down one cycle later; during that cycle the state is
++  // RUN/HOLD (never CONSUME, whose depth counter is 1), so no consume or
++  // architectural commit can happen in between.
++  assign bg_overflow   = bg_overflow_q & bg_active_q & (bg_ntrap_q == BG_NTRAP_MAX);
++  always_ff @(posedge clk, negedge rst_n) begin : BSBC_OVERFLOW
++    if (~rst_n) bg_overflow_q <= 1'b0;
++    else        bg_overflow_q <= trap_enter_i & bg_active_q &
++                                 (bg_ntrap_q == BG_NTRAP_MAX);
++  end
++  // fail-safe: dret/uret are not part of the mret bookkeeping
++  assign bg_fault     = bg_xret_i & bg_active_q;
++  assign bg_kill      = bg_ret_mism | bg_overflow | bg_fault | bg_abandon_now |
++                        bg_consume | bg_req_mism;
++  // B2-late (external acceptance): a kill that tears the episode down while
++  // the divider is STILL computing the detached request must also terminate
++  // that stale computation (single-divider ownership).  The divider's Abort
++  // path discards the in-flight division and, if a new EX request is already
++  // waiting (InVld), accepts it immediately (LoadEn -> DIVIDE) so that the
++  // pipeline can only ever commit that new operation's own result.  The
++  // consume release needs no abort (its result is captured/delivered); an
++  // operation already taken over by the foreground (bg_issue_q) must complete
++  // instead of being killed.  div_finish is included because a kill during
++  // FINISH would otherwise leave the old result exposed to the next EX
++  // handshake after the episode goes IDLE.
++  assign bg_abort_stale = (bg_kill & ~bg_consume) & ~bg_issue_q &
++                          (div_busy | div_finish);
++
++  //////////////////////////////////////////////////////////////////////////
++  // R12: episode next-state (single combinational priority list; every
++  // register has exactly one driver)
++  //////////////////////////////////////////////////////////////////////////
++  always_comb begin : p_bsbc_next
++    bg_state_d = bg_state_q;
++    bg_pc_d    = bg_pc_q;
++    bg_valid_d = bg_valid_q;
++    bg_ntrap_d = bg_ntrap_q;
++    bg_issue_d = bg_issue_q;
++    bg_op_a_d  = bg_op_a_q;  // B2: default-hold the request identity
++    bg_op_b_d  = bg_op_b_q;
++    bg_op_d    = bg_op_q;
++    bg_capture = 1'b0;
++
++    // divider issue tracking: the foreground request was accepted
++    if (bg_issue) begin
++      bg_issue_d = 1'b1;
++    end else if (~div_valid) begin
++      bg_issue_d = 1'b0;
++    end
++
++    // the detached operation produced its result
++    if (bg_active_q & div_finish & ~bg_valid_q & ~bg_consume & ~bg_kill) begin
++      bg_capture = 1'b1;
++    end
++
++    // trap-depth bookkeeping (architectural traps only; debug entry is
++    // excluded at the controller, dret/uret are handled by bg_fault)
++    if (trap_enter_i & bg_active_q & ~bg_kill & (bg_ntrap_q != BG_NTRAP_MAX)) begin
++      bg_ntrap_d = bg_ntrap_q + 2'd1;
++    end
++    if (bg_mret_i & bg_active_q & (bg_ntrap_q > 2'd1) & ~bg_kill) begin
++      // subtract from the already-updated next value so that a simultaneous
++      // trap entry and inner return cancel out (order independent)
++      bg_ntrap_d = bg_ntrap_d - 2'd1;
++    end
++
++    // state transitions, in priority order
++    if (bg_start_ok) begin
++      bg_state_d = BG_RUN;
++      bg_pc_d    = pc_i;
++      bg_valid_d = 1'b0;
++      bg_ntrap_d = 2'd1;
++      bg_issue_d = 1'b0;
++      bg_op_a_d  = operand_a_i;   // B2: capture the original request identity
++      bg_op_b_d  = operand_b_i;
++      bg_op_d    = operator_i[1:0];
++    end else if (bg_kill) begin
++      bg_state_d = BG_IDLE;
++      bg_valid_d = 1'b0;
++      bg_ntrap_d = 2'd0;
++      bg_pc_d    = '0;   // GR15: no stale owner PC in IDLE
++      bg_issue_d = 1'b0; // GR15: no stale takeover flag in IDLE
++      bg_op_a_d  = '0;   // GR15: no stale request identity in IDLE
++      bg_op_b_d  = '0;
++      bg_op_d    = 2'b0;
++    end else if (bg_ret_match) begin
++      bg_state_d = BG_CONSUME;
++    end else if (bg_capture) begin
++      bg_state_d = (bg_state_q == BG_RUN) ? BG_HOLD : bg_state_q;
++    end
++  end
++
++  always_ff @(posedge clk, negedge rst_n) begin : BSBC_BG
++    if (~rst_n) begin
++      bg_state_q  <= BG_IDLE;
++      bg_pc_q     <= '0;
++      bg_result_q <= '0;
++      bg_valid_q  <= 1'b0;
++      bg_ntrap_q  <= 2'd0;
++      bg_issue_q  <= 1'b0;
++      bg_op_a_q   <= '0;
++      bg_op_b_q   <= '0;
++      bg_op_q     <= 2'b0;
++    end else begin
++      bg_state_q  <= bg_state_d;
++      bg_pc_q     <= bg_pc_d;
++      // GR15: a killed episode leaves no stale payload behind (bg_valid_q
++      // already gates use; this removes the physical residue as well).
++      bg_result_q <= bg_capture ? result_div : (bg_kill ? 32'b0 : bg_result_q);
++      bg_valid_q  <= bg_capture ? 1'b1 : bg_valid_d;
++      bg_ntrap_q  <= bg_ntrap_d;
++      bg_issue_q  <= bg_issue_d;
++      bg_op_a_q   <= bg_op_a_d;
++      bg_op_b_q   <= bg_op_b_d;
++      bg_op_q     <= bg_op_d;
++    end
++  end
+ 
++  //////////////////////////////////////////////////////////////////////////
++  // R12: EX ready / handshake and exported status
++  //////////////////////////////////////////////////////////////////////////
++  // stall the foreground EX while the detached operation owns the divider;
++  // the abort cycle forces ready so that the aborted instruction is ejected
++  assign ready_o = bg_stall ? 1'b0 : (div_ready | (bg_active_q & ~div_valid) | abort_div_i);
++
++  assign div_busy_o   = div_busy;
++  assign div_in_ex_o  = div_valid;
++  assign div_loaden_o = div_loaden;
++  assign bg_active_o  = bg_active_q;
++  assign bg_detach_o  = bg_start_ok;
++
++
++`ifdef CV32E40P_ASSERT_ON
++  // ------------------------------------------------------------------
++  // BSBC Golden-Property assertions (P1-P22 evidence chain; Verilator/SVA)
++  // These pin the mechanisms' key invariants on every cycle.
++  // ------------------------------------------------------------------
++  // P2/P6/P11: consume eligibility requires base-level identity AND request
++  // equivalence (op type + operands); a non-equivalent request is never a
++  // consumer and never selects the payload.
++  a_gp_same_equiv: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_same |-> (bg_ntrap_q == 2'd1) && (bg_after_mret_q) &&
++                 (operator_i[1:0] == bg_op_q) &&
++                 (operand_a_i == bg_op_a_q) && (operand_b_i == bg_op_b_q));
++  a_gp_reqmism_no_consume: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_req_mism |-> !bg_consume_armed);
++  a_gp_reqmism_no_sel: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_req_mism |-> !bg_result_sel);
++  // P6: armed requires identity + payload/finish; consume requires armed +
++  // EX acceptance (commit gating).
++  a_gp_armed: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_consume_armed |-> bg_same && (bg_valid_q || div_finish));
++  a_gp_consume: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_consume |-> bg_consume_armed && ex_accept_i);
++  a_gp_sel_valid: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_result_sel |-> bg_valid_q);
++  // P5/P17: an IDLE episode carries no payload, depth, identity or takeover.
++  a_gp_idle_clean: assert property (@(posedge clk) disable iff (!rst_n)
++      (bg_state_q == BG_IDLE) |-> !bg_valid_q && (bg_ntrap_q == 2'd0) &&
++                              (bg_issue_q == 1'b0));
++  // P13: a non-equivalent base-level same-PC request invalidates the episode.
++  a_gp_reqmism_kill: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_req_mism |-> bg_kill);
++  // P14: the depth counter never exceeds the supported maximum.
++  a_gp_depth_bound: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_ntrap_q <= BG_NTRAP_MAX);
++  // B2-late: request mismatch while the divider still owns the detached
++  // computation must abort it (single-divider ownership; P11/P20).
++  a_gp_mismatch_aborts: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_req_mism & (div_busy | div_finish) & ~bg_issue_q |-> bg_abort_stale);
++  // B2-late: the consume release never aborts the divider.
++  a_gp_abort_not_consume: assert property (@(posedge clk) disable iff (!rst_n)
++      bg_abort_stale |-> !bg_consume);
++`endif
+ endmodule
+diff --git a/rtl/cv32e40p_alu_div.sv b/rtl/cv32e40p_alu_div.sv
+index a7449e0..67e9331 100644
+--- a/rtl/cv32e40p_alu_div.sv
++++ b/rtl/cv32e40p_alu_div.sv
+@@ -42,7 +42,16 @@ module cv32e40p_alu_div #(
+     // output IF
+     input  logic                   OutRdy_SI,
+     output logic                   OutVld_SO,
+-    output logic [    C_WIDTH-1:0] Res_DO
++    output logic [    C_WIDTH-1:0] Res_DO,
++    // B1: abort (IRQ takeover) + busy status (registered, comb-loop free)
++    input  logic                   Abort_SI,
++    output logic                   Busy_SO,
++    // BSBC: FSM-in-FINISH indicator + remaining-work counter
++    output logic                   Finish_SO,
++    output logic [C_LOG_WIDTH-1:0] Remaining_DO,
++    // FIX1: issue indicator (LoadEn), used by alu.sv to know the divider has
++    // accepted the waiting foreground request
++    output logic                   LoadEn_SO
+ );
+ 
+   ///////////////////////////////////////////////////////////////////////////////
+@@ -57,6 +66,10 @@ module cv32e40p_alu_div #(
+   logic RemSel_SN, RemSel_SP;
+   logic CompInv_SN, CompInv_SP;
+   logic ResInv_SN, ResInv_SP;
++  logic OpBIsZero_SN;  // FIX3 next-state
++  // FIX3: OpBIsZero latched at LoadEn; ABComp must NOT track the live
++  // foreground popcnt/operand while a background division is in flight.
++  logic              OpBIsZero_SP;
+ 
+   logic [C_WIDTH-1:0] AddMux_D;
+   logic [C_WIDTH-1:0] AddOut_D;
+@@ -102,7 +115,7 @@ module cv32e40p_alu_div #(
+   assign Res_DO = (ResInv_SP) ? -$signed(OutMux_D) : OutMux_D;
+ 
+   // main comparator
+-  assign ABComp_S    = ((AReg_DP == BReg_DP) | ((AReg_DP > BReg_DP) ^ CompInv_SP)) & ((|AReg_DP) | OpBIsZero_SI);
++  assign ABComp_S    = ((AReg_DP == BReg_DP) | ((AReg_DP > BReg_DP) ^ CompInv_SP)) & ((|AReg_DP) | OpBIsZero_SP);  // FIX3: latched
+ 
+   // main adder
+   assign AddTmp_D = (LoadEn_S) ? 0 : AReg_DP;
+@@ -132,6 +145,23 @@ module cv32e40p_alu_div #(
+     BRegEn_S   = 1'b0;
+     ResRegEn_S = 1'b0;
+ 
++    if (Abort_SI) begin
++      // B1/BSBC FIX1: kill in-flight division; result is discarded (writeback
++      // suppressed in EX stage). If a NEW request is already waiting on the
++      // input (InVld), accept it immediately (LoadEn -> DIVIDE) so that the EX
++      // writeback can only ever commit that new operation's own result;
++      // otherwise return to IDLE with OutVld=1 so the pipeline unblocks.
++      if (InVld_SI) begin
++        OutVld_SO = 1'b0;
++        ARegEn_S  = 1'b1;
++        BRegEn_S  = 1'b1;
++        LoadEn_S  = 1'b1;
++        State_SN  = DIVIDE;
++      end else begin
++        OutVld_SO = 1'b1;
++        State_SN  = IDLE;
++      end
++    end else begin
+     case (State_SP)
+       /////////////////////////////////
+       IDLE: begin
+@@ -170,14 +200,20 @@ module cv32e40p_alu_div #(
+       default:  /* default */;
+       /////////////////////////////////
+     endcase
++    end
+   end
+ 
++  assign Busy_SO = (State_SP == DIVIDE);
++  assign LoadEn_SO = LoadEn_S;
++  assign Finish_SO    = (State_SP == FINISH);
++  assign Remaining_DO = Cnt_DP;
+ 
+   ///////////////////////////////////////////////////////////////////////////////
+   // regs
+   ///////////////////////////////////////////////////////////////////////////////
+ 
+   // get flags
++  assign OpBIsZero_SN = (LoadEn_S) ? OpBIsZero_SI : OpBIsZero_SP;  // FIX3
+   assign RemSel_SN = (LoadEn_S) ? OpCode_SI[1] : RemSel_SP;
+   assign CompInv_SN = (LoadEn_S) ? OpBSign_SI : CompInv_SP;
+   assign ResInv_SN = (LoadEn_S) ? (~OpBIsZero_SI | OpCode_SI[1]) & OpCode_SI[0] & (OpA_DI[$high(
+@@ -200,6 +236,7 @@ module cv32e40p_alu_div #(
+       RemSel_SP  <= 1'b0;
+       CompInv_SP <= 1'b0;
+       ResInv_SP  <= 1'b0;
++      OpBIsZero_SP <= 1'b0;  // FIX3
+     end else begin
+       State_SP   <= State_SN;
+       AReg_DP    <= AReg_DN;
+@@ -209,6 +246,7 @@ module cv32e40p_alu_div #(
+       RemSel_SP  <= RemSel_SN;
+       CompInv_SP <= CompInv_SN;
+       ResInv_SP  <= ResInv_SN;
++      OpBIsZero_SP <= OpBIsZero_SN;  // FIX3
+     end
+   end
+ 
+diff --git a/rtl/cv32e40p_controller.sv b/rtl/cv32e40p_controller.sv
+index 4c3295c..022d373 100644
+--- a/rtl/cv32e40p_controller.sv
++++ b/rtl/cv32e40p_controller.sv
+@@ -141,6 +141,19 @@ module cv32e40p_controller import cv32e40p_pkg::*;
+   output logic         debug_running_o,
+   output logic         debug_halted_o,
+ 
++  // B1: div-busy status in (registered), div-abort pulse out
++  input  logic        div_busy_ex_i,
++  output logic        div_abort_o,
++  // BSBC / R12
++  input  logic        div_in_ex_i,      // EX instruction is a DIV/REM (identity)
++  input  logic        div_loaden_ex_i,  // divider accepted the EX DIV/REM now
++  input  logic        bg_active_i,      // a detached episode is already live
++  output logic        bg_start_o,
++  output logic        bg_mret_o,
++  output logic        bg_xret_o,        // dret/uret decode: fail-safe invalidate
++  // R03: trap-entry pulse (IRQ/exception; debug entry excluded)
++  output logic        trap_enter_o,
++
+   // Wakeup Signal
+   output logic        wake_from_sleep_o,
+ 
+@@ -248,6 +261,23 @@ module cv32e40p_controller import cv32e40p_pkg::*;
+   //                                                                                        //
+   ////////////////////////////////////////////////////////////////////////////////////////////
+ 
++  //////////////////////////////////////////////////////////////////////////
++  // R12: detached-work (BSBC) trap decision
++  //////////////////////////////////////////////////////////////////////////
++  // The decision is keyed on the *identity* of the EX instruction plus the
++  // divider's ownership, never on "divider busy" alone:
++  //   * div_in_ex_i      : the EX instruction is an enabled DIV/REM
++  //   * div_busy_ex_i    : the divider is mid-division (result not available)
++  //   * div_loaden_ex_i  : the divider accepted the EX DIV/REM on this cycle
++  //   * bg_active_i      : an episode is already live -> never start a second
++  //                        one (the background divider stays busy after a
++  //                        detach, so a second detach would clobber bg_pc_q /
++  //                        the retained payload / the trap depth)
++  // A DIV/REM whose result is already in the divider's FINISH state is *not*
++  // detached: the normal csr_save_id path lets it retire immediately.
++  logic bsbc_detach;
++  assign bsbc_detach = div_in_ex_i & (div_busy_ex_i | div_loaden_ex_i) & ~bg_active_i;
++
+   always_comb
+   begin
+     // Default values
+@@ -259,6 +289,10 @@ module cv32e40p_controller import cv32e40p_pkg::*;
+     csr_save_if_o          = 1'b0;
+     csr_save_id_o          = 1'b0;
+     csr_save_ex_o          = 1'b0;
++    div_abort_o            = 1'b0;
++    bg_start_o             = 1'b0;
++    bg_mret_o              = 1'b0;
++    bg_xret_o              = 1'b0;
+     csr_restore_mret_id_o  = 1'b0;
+     csr_restore_uret_id_o  = 1'b0;
+ 
+@@ -520,7 +554,16 @@ module cv32e40p_controller import cv32e40p_pkg::*;
+ 
+                 csr_save_cause_o  = 1'b1;
+                 csr_cause_o       = {1'b1,irq_id_ctrl_i};
+-                csr_save_id_o     = 1'b1;
++                // BSBC/R12: detach the current EX DIV/REM (trap-to-self) and
++                // let the same divider finish it in the background; the result
++                // is retained and consumed by the mret re-issue.
++                if (bsbc_detach) begin
++                  csr_save_ex_o = 1'b1;
++                  bg_start_o    = 1'b1;
++                  div_abort_o   = 1'b1;  // EX ejection + writeback suppress
++                end else begin
++                  csr_save_id_o = 1'b1;
++                end
+               end
+             else
+               begin
+@@ -1047,14 +1090,17 @@ module cv32e40p_controller import cv32e40p_pkg::*;
+ 
+               mret_insn_i: begin
+                  csr_restore_mret_id_o =  !debug_mode_q;
++                 bg_mret_o             =  !debug_mode_q;  // FIX4: same-cycle mret pulse (was read-before-default old value)
+                  ctrl_fsm_ns           = XRET_JUMP;
+               end
+               uret_insn_i: begin
+                  csr_restore_uret_id_o =  !debug_mode_q;
++                 bg_xret_o             =  !debug_mode_q;  // R12: non-mret return
+                  ctrl_fsm_ns           = XRET_JUMP;
+               end
+               dret_insn_i: begin
+                   csr_restore_dret_id_o = 1'b1;
++                  bg_xret_o             = 1'b1;           // R12: non-mret return
+                   ctrl_fsm_ns           = XRET_JUMP;
+               end
+ 
+@@ -1586,4 +1632,10 @@ endgenerate
+ 
+ `endif
+ 
++// R03/R12: trap entry (IRQ + exception) as a one-cycle pulse for the ALU's
++// nesting-depth bookkeeping.  Debug entry also asserts csr_save_cause_o but
++// returns through dret, not mret, so it must not enter the mret-based depth
++// counter -- a debug session is transparent to a live episode.
++assign trap_enter_o = csr_save_cause_o & ~debug_csr_save_o;
++
+ endmodule // cv32e40p_controller
+diff --git a/rtl/cv32e40p_core.sv b/rtl/cv32e40p_core.sv
+index f12977b..5081c61 100644
+--- a/rtl/cv32e40p_core.sv
++++ b/rtl/cv32e40p_core.sv
+@@ -165,6 +165,10 @@ module cv32e40p_core
+   logic               apu_busy;
+ 
+   logic        [31:0] pc_ex;  // PC of last executed branch or p.elw
++  // BSBC
++  logic        div_in_ex;
++  logic        bg_start;
++  logic        bg_mret;
+ 
+   // ALU Control
+   logic               alu_en_ex;
+@@ -272,6 +276,16 @@ module cv32e40p_core
+   logic               id_valid;
+   logic               ex_valid;
+   logic               wb_valid;
++  // B1
++  logic               div_abort;
++  logic               div_busy_ex;
++  logic               trap_enter;
++  logic               bg_accept;
++  // R12
++  logic               div_loaden_ex;
++  logic               bg_xret;
++  logic               bg_active;
++  logic               bg_detach;
+ 
+   logic               lsu_ready_ex;
+   logic               lsu_ready_wb;
+@@ -684,6 +698,16 @@ module cv32e40p_core
+       .u_irq_enable_i(u_irq_enable),
+       .irq_ack_o     (irq_ack_o),
+       .irq_id_o      (irq_id_o),
++      // B1
++      .div_busy_ex_i (div_busy_ex),
++      .div_abort_o   (div_abort),
++      .div_in_ex_i  (div_in_ex),
++      .div_loaden_ex_i(div_loaden_ex),
++      .bg_active_i  (bg_active),
++      .bg_start_o   (bg_start),
++      .bg_mret_o    (bg_mret),
++      .bg_xret_o    (bg_xret),
++      .trap_enter_o (trap_enter),
+ 
+       // Debug Signal
+       .debug_mode_o          (debug_mode),
+@@ -855,7 +879,21 @@ module cv32e40p_core
+ 
+       .ex_ready_o(ex_ready),
+       .ex_valid_o(ex_valid),
+-      .wb_ready_i(lsu_ready_wb)
++      .wb_ready_i(lsu_ready_wb),
++      // B1 + BSBC
++      .div_abort_i (div_abort),
++      .div_busy_o  (div_busy_ex),
++      .pc_ex_i     (pc_ex),
++      .bg_start_i  (bg_start),
++      .bg_mret_i   (bg_mret),
++      .bg_xret_i   (bg_xret),
++      .mepc_i      (mepc),
++      .div_in_ex_o (div_in_ex),
++      .div_loaden_o(div_loaden_ex),
++      .bg_active_o (bg_active),
++      .bg_detach_o (bg_detach),
++      .trap_enter_i(trap_enter),
++      .bg_accept_o (bg_accept)
+   );
+ 
+ 
+@@ -1018,6 +1056,7 @@ module cv32e40p_core
+ 
+       // performance counter related signals
+       .mhpmevent_minstret_i    (mhpmevent_minstret),
++      .minstret_dec_i          (bg_detach),
+       .mhpmevent_load_i        (mhpmevent_load),
+       .mhpmevent_store_i       (mhpmevent_store),
+       .mhpmevent_jump_i        (mhpmevent_jump),
+diff --git a/rtl/cv32e40p_cs_registers.sv b/rtl/cv32e40p_cs_registers.sv
+index a46aab1..c4725db 100644
+--- a/rtl/cv32e40p_cs_registers.sv
++++ b/rtl/cv32e40p_cs_registers.sv
+@@ -125,6 +125,7 @@ module cv32e40p_cs_registers
+ 
+     // Performance Counters
+     input logic mhpmevent_minstret_i,
++    input logic minstret_dec_i,  // R12: BSBC detach -> one aborted issue
+     input logic mhpmevent_load_i,
+     input logic mhpmevent_store_i,
+     input logic mhpmevent_jump_i,  // Jump instruction retired (j, jr, jal, jalr)
+@@ -1386,6 +1387,13 @@ module cv32e40p_cs_registers
+   logic mcountinhibit_we;
+   logic mhpmevent_we;
+ 
++  // P0-2: the BSBC detach correction must only be applied when minstret
++  // is enabled (mcountinhibit.IR = 0).  When the counter is inhibited
++  // the aborted issue was never counted, so there is nothing to remove;
++  // the same-cycle issue case is resolved inside the counter block.
++  logic minstret_dec_eff;
++  assign minstret_dec_eff = minstret_dec_i & ~mcountinhibit_q[2];
++
+   assign mcounteren_we = csr_we_int & (csr_addr_i == CSR_MCOUNTEREN);
+   assign mcountinhibit_we = csr_we_int & (csr_addr_i == CSR_MCOUNTINHIBIT);
+   assign mhpmevent_we     = csr_we_int & ( (csr_addr_i == CSR_MHPMEVENT3  )||
+@@ -1511,6 +1519,22 @@ module cv32e40p_cs_registers
+                 mhpmcounter_q[cnt_gidx][31:0] <= csr_wdata_int;
+               end else if (mhpmcounter_write_upper[cnt_gidx]) begin
+                 mhpmcounter_q[cnt_gidx][63:32] <= csr_wdata_int;
++              end else if (cnt_gidx == 2) begin
++                // P0-2: minstret == retired instructions, also across BSBC
++                // detach episodes.  The three cases are combined, not
++                // prioritised, so a same-cycle issue+detach pair cancels:
++                //   aborted issue counted in this cycle  -> hold
++                //   previously counted aborted issue    -> -1
++                //   counter inhibited / not counted     -> hold
++                if (minstret_dec_eff) begin
++                  if (mhpmcounter_write_increment[cnt_gidx]) begin
++                    mhpmcounter_q[cnt_gidx] <= mhpmcounter_q[cnt_gidx];
++                  end else begin
++                    mhpmcounter_q[cnt_gidx] <= mhpmcounter_q[cnt_gidx] - 1'b1;
++                  end
++                end else if (mhpmcounter_write_increment[cnt_gidx]) begin
++                  mhpmcounter_q[cnt_gidx] <= mhpmcounter_increment[cnt_gidx];
++                end
+               end else if (mhpmcounter_write_increment[cnt_gidx]) begin
+                 mhpmcounter_q[cnt_gidx] <= mhpmcounter_increment[cnt_gidx];
+               end
+diff --git a/rtl/cv32e40p_ex_stage.sv b/rtl/cv32e40p_ex_stage.sv
+index 6b58a84..7e148b5 100644
+--- a/rtl/cv32e40p_ex_stage.sv
++++ b/rtl/cv32e40p_ex_stage.sv
+@@ -149,7 +149,23 @@ module cv32e40p_ex_stage
+ 
+     output logic ex_ready_o,  // EX stage ready for new data
+     output logic ex_valid_o,  // EX stage gets new data
+-    input  logic wb_ready_i  // WB stage ready for new data
++    input  logic wb_ready_i,  // WB stage ready for new data
++    // B1
++    input  logic div_abort_i,
++    output logic div_busy_o,
++    // BSBC
++    input  logic [31:0] pc_ex_i,
++    input  logic        bg_start_i,
++    input  logic        bg_mret_i,
++    input  logic        bg_xret_i,
++    input  logic [31:0] mepc_i,
++    output logic        div_in_ex_o,
++    output logic        div_loaden_o,
++    output logic        bg_active_o,
++    output logic        bg_detach_o,
++    // R03/R04
++    input  logic        trap_enter_i,
++    output logic        bg_accept_o
+ );
+ 
+   logic [31:0] alu_result;
+@@ -165,6 +181,11 @@ module cv32e40p_ex_stage
+   logic        alu_ready;
+   logic        mult_ready;
+ 
++  // B1/R12: abort pulse in.  div_busy_o comes from alu_div (registered).
++  // No operand replay: the mret re-executes the div.
++  logic        div_suppress;
++  logic        alu_en_eff;
++
+   // APU signals
+   logic        apu_valid;
+   logic [ 5:0] apu_waddr;
+@@ -193,9 +214,25 @@ module cv32e40p_ex_stage
+         wb_contention = 1'b1;
+       end
+     end else begin
+-      regfile_alu_we_fw_o    = regfile_alu_we_i & ~apu_en_i;  // private fpu incomplete?
++      // B1-fix: gate fw write-enable with alu_ready. In baseline, the
++      // combinational fw write port (W2) is asserted for the whole
++      // multicycle div, overwriting rd with intermediate garbage every
++      // cycle; final result overwrites it on completion, so baseline is
++      // harmless.  With abort there is no final overwrite -> stale garbage
++      // committed to rd (observed: t4=0 after abort).  alu_ready=div_ready
++      // is 1 only on IDLE/FINISH, so gating prevents any write while
++      // DIVIDE is in progress; div_suppress still blocks the abort cycle.
++      // P1/P2-1: a DIV/REM result may only be written to the register file
++      // and forwarded to ID once the EX instruction is actually accepted
++      // (bg_accept_o).  Other ALU ops keep the upstream behaviour: their
++      // result is a stable combinational function and an early write is
++      // harmless.  A DIV/REM result is only valid in IDLE/FINISH
++      // (alu_ready) and must not commit while downstream backpressure
++      // (wb_ready / lsu_ready / mult_ready) keeps the instruction in EX.
++      regfile_alu_we_fw_o    = regfile_alu_we_i & ~apu_en_i & ~div_suppress & alu_ready &
++                               (~div_in_ex_o | bg_accept_o);  // P1/P2-1
+       regfile_alu_waddr_fw_o = regfile_alu_waddr_i;
+-      if (alu_en_i) regfile_alu_wdata_fw_o = alu_result;
++      if (alu_en_eff) regfile_alu_wdata_fw_o = alu_result;  // B1: suppress aborted-div garbage
+       if (mult_en_i) regfile_alu_wdata_fw_o = mult_result;
+       if (csr_access_i) regfile_alu_wdata_fw_o = csr_rdata_i;
+     end
+@@ -257,8 +294,26 @@ module cv32e40p_ex_stage
+       .comparison_result_o(alu_cmp_result),
+ 
+       .ready_o   (alu_ready),
+-      .ex_ready_i(ex_ready_o)
+-  );
++      .ex_ready_i(ex_ready_o),
++      // R04
++      .ex_accept_i(bg_accept_o),
++      // B1
++      .abort_div_i(div_abort_i),
++      .div_busy_o (div_busy_o),
++      // BSBC
++      .pc_i       (pc_ex_i),
++      .bg_start_i (bg_start_i),
++      .bg_mret_i  (bg_mret_i),
++      .bg_xret_i  (bg_xret_i),
++      .mepc_i     (mepc_i),
++      // R12: identity / accept / episode status for the trap decision
++      .div_in_ex_o (div_in_ex_o),
++      .div_loaden_o(div_loaden_o),
++      .bg_active_o (bg_active_o),
++      .bg_detach_o (bg_detach_o),
++      // R03
++      .trap_enter_i(trap_enter_i)
++);
+ 
+ 
+   ////////////////////////////////////////////////////////////////
+@@ -409,9 +464,40 @@ module cv32e40p_ex_stage
+   // As valid always goes to the right and ready to the left, and we are able
+   // to finish branches without going to the WB stage, ex_valid does not
+   // depend on ex_ready.
++  //////////////////////////////////////////////////////////////////////////
++  // R12: DIV/REM abort writeback suppression (event driven, no magic window)
++  //////////////////////////////////////////////////////////////////////////
++  // The abort cycle is the only cycle in which the aborted DIV/REM can still
++  // be in EX *and* the ALU reports ready (abort_div_i forces ready_o), so it
++  // is the only cycle that needs the writeback suppressed.  Later cycles are
++  // covered by the handshake: while the aborted instruction is still in EX the
++  // detached episode stalls it (bg_stall -> alu_ready = 0), and as soon as EX
++  // is refilled the writeback belongs to the new instruction.  A fixed-length
++  // window would additionally drop legitimate writebacks of the first
++  // trap-vector/handler instructions.
++  assign div_suppress = div_abort_i;
++  assign alu_en_eff   = alu_en_i & ~div_suppress;
++
++
++
++  // B1 (Golden-Properties review): the BSBC detach transaction must eject the
++  // aborted DIV/REM from EX in the same cycle the trap is taken (mepc = the
++  // DIV PC, background episode established).  ex_ready_o is normally gated by
++  // wb_ready_i, so a pending load response (wb_ready_i = 0) would keep the old
++  // DIV in EX, where it is misread as a competing foreground request and the
++  // fresh episode is abandoned (double execution).  In the abort cycle the EX
++  // stage therefore reports ready regardless of downstream back-pressure; the
++  // ID/EX pipeline register advances to a bubble (id_stage ex_ready path clears
++  // all write enables), div_suppress blocks the RF write, and the LSU/WB
++  // handshakes are untouched because the aborted instruction is neither an LSU
++  // op nor a WB commit.
+   assign ex_ready_o = (~apu_stall & alu_ready & mult_ready & lsu_ready_ex_i
+-                       & wb_ready_i & ~wb_contention) | (branch_in_ex_i);
+-  assign ex_valid_o = (apu_valid | alu_en_i | mult_en_i | csr_access_i | lsu_en_i)
++                       & wb_ready_i & ~wb_contention) | (branch_in_ex_i) | (div_abort_i);
++  // R04: same acceptance condition without the alu_ready term (and without the
++  // branch bypass) so the ALU can gate consume without a combinational loop.
++  assign bg_accept_o = ~apu_stall & mult_ready & lsu_ready_ex_i & wb_ready_i & ~wb_contention;
++  assign ex_valid_o = (apu_valid | alu_en_eff | mult_en_i | csr_access_i | lsu_en_i)
+                        & (alu_ready & mult_ready & lsu_ready_ex_i & wb_ready_i);
+ 
++
+ endmodule
+diff --git a/rtl/cv32e40p_id_stage.sv b/rtl/cv32e40p_id_stage.sv
+index 9903854..79260d2 100644
+--- a/rtl/cv32e40p_id_stage.sv
++++ b/rtl/cv32e40p_id_stage.sv
+@@ -203,6 +203,18 @@ module cv32e40p_id_stage
+     input  logic        u_irq_enable_i,
+     output logic        irq_ack_o,
+     output logic [ 4:0] irq_id_o,
++    // B1: div-busy status in (from EX), div-abort pulse out (to EX)
++    input  logic        div_busy_ex_i,
++    output logic        div_abort_o,
++    // BSBC
++    input  logic        div_in_ex_i,
++    input  logic        div_loaden_ex_i,
++    input  logic        bg_active_i,
++    output logic        bg_start_o,
++    output logic        bg_mret_o,
++    output logic        bg_xret_o,
++    // R03: trap-entry pulse from the internal controller (pass-through)
++    output logic        trap_enter_o,
+     output logic [ 4:0] exc_cause_o,
+ 
+     // Debug Signal
+@@ -1172,6 +1184,17 @@ module cv32e40p_id_stage
+       .current_priv_lvl_i(current_priv_lvl_i),
+       .irq_ack_o         (irq_ack_o),
+       .irq_id_o          (irq_id_o),
++      // B1
++      .div_busy_ex_i     (div_busy_ex_i),
++      .div_abort_o       (div_abort_o),
++      // BSBC
++      .div_in_ex_i       (div_in_ex_i),
++      .div_loaden_ex_i   (div_loaden_ex_i),
++      .bg_active_i       (bg_active_i),
++      .bg_start_o        (bg_start_o),
++      .bg_mret_o         (bg_mret_o),
++      .bg_xret_o         (bg_xret_o),
++      .trap_enter_o      (trap_enter_o),
+ 
+       // Debug Signal
+       .debug_mode_o          (debug_mode_o),
+@@ -1565,9 +1588,12 @@ module cv32e40p_id_stage
+ 
+         data_misaligned_ex_o <= 1'b0;
+ 
+-        if ((ctrl_transfer_insn_in_id == BRANCH_COND) || data_req_id) begin
+-          pc_ex_o <= pc_id_i;
+-        end
++        // B1-fix: latch the PC of the instruction entering EX on every
++        // id_valid so csr_save_ex mepc is the EX-current instruction PC
++        // (div abort path must restore to the aborted div, not to the last
++        // branch/load-store PC).  pc_ex in core.sv is consumed only by
++        // cs_registers exception_pc.
++        pc_ex_o <= pc_id_i;
+ 
+         branch_in_ex_o <= ctrl_transfer_insn_in_id == BRANCH_COND;
+       end else if (ex_ready_i) begin

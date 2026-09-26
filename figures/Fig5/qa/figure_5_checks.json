@@ -1,0 +1,32 @@
+{
+  "canvas_inches": [
+    3.48,
+    5.1
+  ],
+  "placement": "single-column portrait",
+  "double_column_abandoned": true,
+  "baseline_policies_removed": true,
+  "three_functional_regions": true,
+  "regions_use_light_blue_fill_and_dashed_blue_outline": true,
+  "no_black_outer_group_box": true,
+  "no_curved_routes": true,
+  "no_white_label_patches": true,
+  "floating_labels": [
+    "IRQ",
+    "done"
+  ],
+  "all_other_semantics_inside_boxes": true,
+  "workflow": [
+    "global composition",
+    "regions/boxes",
+    "internal text",
+    "source-destination routes",
+    "external labels",
+    "global review",
+    "minimum arrow-run review"
+  ],
+  "region_fill_opacity": 0.3,
+  "return_region_title_orientation": "vertical-left, rotate -90; text bottom/baseline faces main flow",
+  "mret_to_eligible_route": "direct vertical",
+  "minimum_visible_terminal_arrow_run_pt": 10
+}

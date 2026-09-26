@@ -1,0 +1,7 @@
+config,isr_div,mode,n,lat_p50,lat_p95,lat_max,resume_p50,resume_p95,resume_max
+B0,False,all,4000,54,83,83,60,60,60
+B0,True,all,4000,54,83,83,60,60,60
+B1MIN,False,all,4000,43,60,83,88,88,88
+B1MIN,True,all,4000,43,60,83,88,88,88
+BSBC,False,all,4000,42,59,60,61,61,61
+BSBC,True,all,4000,42,59,60,61,61,61

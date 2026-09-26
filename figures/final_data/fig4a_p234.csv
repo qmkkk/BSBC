@@ -1,0 +1,4 @@
+config,total_cycles,irqs,lat_avg,lat_max,fail,passed
+B0,33606,200,53,53,0,True
+B1MIN,38606,200,50,50,0,True
+BSBC,33206,200,50,50,0,True

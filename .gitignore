@@ -1,0 +1,54 @@
+# Python
+.venv/
+venv/
+__pycache__/
+matplotlib_cache/
+*.py[cod]
+.pytest_cache/
+
+# Verilator / native builds
+build/
+work/
+run_out/
+obj_dir/
+cobj_dir/
+*.o
+*.d
+*.a
+memory_dump.bin
+
+# Simulation outputs
+*.vcd
+*.fst
+*.wlf
+transcript
+
+# Vivado generated state
+.Xil/
+*.jou
+*.dcp
+*.bit
+*.bin
+*.str
+*.pb
+*.wdb
+*.cache/
+*.runs/
+*.gen/
+*.hw/
+ip_user_files/
+
+# Logs are generated; curated .rpt evidence is tracked
+*.log
+
+# Figure scripts may emit local QA scratch files
+/figures/qa/
+/provenance/support-package-MANIFEST.sha256
+/provenance/support-package-PROVENANCE.json
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*~

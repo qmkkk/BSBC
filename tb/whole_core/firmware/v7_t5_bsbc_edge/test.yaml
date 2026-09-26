@@ -1,0 +1,3 @@
+name: v7_t5_bsbc_edge
+uvm_test: uvmt_cv32e40p_firmware_test_c
+description: F1 same-PC collision and long-ISR background completion

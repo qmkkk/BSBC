@@ -1,0 +1,31 @@
+element,panel,type,coordinates_pt,stroke_pt
+Foreground DIV,a,border,"[[12, 22], [108, 22], [108, 40], [12, 40], [12, 22]]",0.8
+Background active,a,border,"[[12, 57], [108, 57], [108, 75], [12, 75], [12, 57]]",0.8
+Result retained,a,border,"[[12, 92], [108, 92], [108, 110], [12, 110], [12, 92]]",0.8
+Return / reissue,a,border,"[[12, 128], [108, 128], [108, 146], [12, 146], [12, 128]]",0.8
+Consume,a,border,"[[12, 169], [108, 169], [108, 187], [12, 187], [12, 169]]",0.8
+Clear,a,border,"[[12, 202], [108, 202], [108, 220], [12, 220], [12, 202]]",0.8
+Foreground DIV to Background active,a,line,"[[60, 40], [60.0, 52.8]]",0.72
+Background active to Result retained,a,line,"[[60, 75], [60.0, 87.8]]",0.72
+Result retained to Return / reissue,a,line,"[[60, 110], [60.0, 123.8]]",0.72
+Return / reissue to Consume,a,line,"[[60, 146], [60.0, 164.8]]",0.72
+Consume to Clear,a,line,"[[60, 187], [60.0, 197.8]]",0.72
+request metadata,a,border,"[[122, 48], [182, 48], [182, 84], [122, 84], [122, 48]]",0.78
+eligibility decision,a,border,"[[122, 94], [182, 94], [182, 124], [122, 124], [122, 94]]",0.82
+metadata to eligibility,a,line,"[[176, 84], [176.0, 89.8]]",0.72
+live result source,a,border,"[[192, 57], [236, 57], [236, 77], [192, 77], [192, 57]]",0.78
+retained result source,a,border,"[[192, 108], [236, 108], [236, 132], [192, 132], [192, 108]]",0.82
+live retained 2-to-1 selector,a,border,"[[158, 153], [180, 140], [180, 172], [158, 160], [158, 153]]",0.86
+live retained 2-to-1 selector,a,selector,"[[158, 153], [180, 140], [180, 172], [158, 160]]",0.86
+live result into selector,a,line,"[[192, 67], [186, 67], [186, 147], [184.2, 147.0]]",0.9
+retained result into selector,a,line,"[[192, 120], [184, 120], [184, 165], [184.2, 165.0]]",0.9
+eligibility controls selector,a,line,"[[182, 109], [188, 109], [188, 136], [169, 136], [169.0, 138.8]]",0.72
+selector output into consume,a,line,"[[158, 156], [148, 156], [148, 178], [112.2, 178.0]]",0.9
+normal recompute fallback,a,border,"[[126, 203], [204, 203], [204, 221], [126, 221], [126, 203]]",0.78
+mismatch invalid fallback,a,line,"[[122, 109], [116, 109], [116, 212], [121.8, 212.0]]",0.72
+panel separator,global,border,"[[12, 229], [238, 229]]",0.55
+contention branch,b,line,"[[18, 263], [18, 290]]",0.72
+finish background case,b,line,"[[18, 269], [25.8, 269.0]]",0.72
+finish background to ISR,b,line,"[[142, 269], [154.8, 269.0]]",0.9
+abandon background case,b,line,"[[18, 290], [25.8, 290.0]]",0.72
+abandon background to ISR,b,line,"[[142, 290], [154.8, 290.0]]",0.9

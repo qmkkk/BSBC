@@ -1,0 +1,12 @@
+BSBC public research artifact
+Copyright 2026 Tianyu He, Yunhao Ma, Qixuan Yan, and Rundong Zhang.
+
+This repository contains files derived from the OpenHW Group CV32E40P core
+and verification environment. Those files retain their original copyright
+and license notices. See THIRD_PARTY.md and third_party/licenses/.
+
+The frozen numerical data were copied from the final support package. One
+non-numerical `log` column containing private absolute machine paths was removed
+from deadline_all_points.csv; the transformation and hashes are recorded in
+provenance/SANITIZATION.md.
+

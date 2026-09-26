@@ -1,0 +1,3 @@
+name: v7_s1_identity
+uvm_test: uvmt_$(CV_CORE_LC)_firmware_test_c
+description: S1 request-identity edge cases - by-zero equivalent consume (fg=0xffffffff), by-zero + ISR-changed divisor recompute (fg=2), MIN/-1 overflow equivalent consume (fg==control), mepc rewritten back to the owner PC still consumes (7/3=2); all IRQs trapped at the DIV PC

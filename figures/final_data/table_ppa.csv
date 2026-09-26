@@ -1,0 +1,4 @@
+configuration,LUT,FF,DSP,BRAM,route_WNS_ns,route_TNS_ns,synth_WNS_ns,power_total_W,power_confidence,part,period_ns,flow
+B0,4572,2141,5,0,0.314,0.0,-8.743,0.108,Medium,xc7a100tcsg324-1,16.5,OOC synth (5 ns est) + routed impl 16.5 ns + vectorless report_power
+B1MIN,4390,2169,5,0,0.162,0.0,-8.846,0.108,Medium,xc7a100tcsg324-1,16.5,OOC synth (5 ns est) + routed impl 16.5 ns + vectorless report_power
+BSBC,4800,2299,5,0,0.285,0.0,-8.852,0.111,Medium,xc7a100tcsg324-1,16.5,OOC synth (5 ns est) + routed impl 16.5 ns + vectorless report_power

@@ -1,0 +1,16 @@
+arrow,panel,meaning,coordinates_pt,style
+Foreground DIV to Background active,a,representative logical phase transition; see RTL guards and asynchronous completion ordering in QA,"[[60, 40], [60, 57]]",control dashed
+Background active to Result retained,a,representative logical phase transition; see RTL guards and asynchronous completion ordering in QA,"[[60, 75], [60, 92]]",control dashed
+Result retained to Return / reissue,a,representative logical phase transition; see RTL guards and asynchronous completion ordering in QA,"[[60, 110], [60, 128]]",control dashed
+Return / reissue to Consume,a,representative logical phase transition; see RTL guards and asynchronous completion ordering in QA,"[[60, 146], [60, 169]]",control dashed
+Consume to Clear,a,representative logical phase transition; see RTL guards and asynchronous completion ordering in QA,"[[60, 187], [60, 202]]",control dashed
+metadata to eligibility,a,request identity and lifecycle metadata control eligibility,"[[176, 84], [176, 94]]",control dashed
+live result into selector,a,live divider result enters selector input 0,"[[192, 67], [186, 67], [186, 147], [180, 147]]",normal solid
+retained result into selector,a,retained final result enters selector input 1,"[[192, 120], [184, 120], [184, 165], [180, 165]]",normal solid
+eligibility controls selector,a,eligibility controls selection but carries no result data,"[[182, 109], [188, 109], [188, 136], [169, 136], [169, 143]]",control dashed
+selector output into consume,a,selected result reaches consume; commit still requires acceptance,"[[158, 156], [148, 156], [148, 178], [108, 178]]",normal solid
+mismatch invalid fallback,a,mismatch or invalid retained state follows the normal recompute path,"[[122, 109], [116, 109], [116, 212], [126, 212]]",control dashed
+finish background case,b,finish background then serve ISR DIV on the same occupied unit,"[[18, 269], [30, 269]]",control dashed
+finish background to ISR,b,same divider is available to ISR after finish background,"[[142, 269], [159, 269]]",normal solid
+abandon background case,b,abandon background then serve ISR DIV on the same occupied unit,"[[18, 290], [30, 290]]",control dashed
+abandon background to ISR,b,same divider is available to ISR after abandon background,"[[142, 290], [159, 290]]",normal solid

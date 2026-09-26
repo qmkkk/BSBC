@@ -1,0 +1,3 @@
+name: v7_t5_bndseq3
+uvm_test: uvmt_$(CV_CORE_LC)_firmware_test_c
+description: directed - illegal insn inside ISR, exc handler, resume, mepc-match

@@ -1,0 +1,57 @@
+[
+  {
+    "source": "Foreground DIV/REM",
+    "target": "IRQ / Detach",
+    "kind": "interrupt/control",
+    "route": "horizontal"
+  },
+  {
+    "source": "IRQ / Detach",
+    "target": "ISR execution",
+    "kind": "control",
+    "route": "orthogonal"
+  },
+  {
+    "source": "IRQ / Detach",
+    "target": "Background DIV/REM",
+    "kind": "preserved work",
+    "route": "orthogonal"
+  },
+  {
+    "source": "ISR execution",
+    "target": "mret / reissue",
+    "kind": "control",
+    "route": "vertical"
+  },
+  {
+    "source": "Background DIV/REM",
+    "target": "Retention Entry",
+    "kind": "completion/result",
+    "route": "vertical",
+    "label": "done"
+  },
+  {
+    "source": "mret / reissue",
+    "target": "Eligible request?",
+    "kind": "control",
+    "route": "orthogonal"
+  },
+  {
+    "source": "Retention Entry",
+    "target": "Eligible request?",
+    "kind": "retained metadata/result",
+    "route": "orthogonal"
+  },
+  {
+    "source": "Eligible request?",
+    "target": "On acceptance: consume",
+    "kind": "accepted",
+    "route": "orthogonal"
+  },
+  {
+    "source": "Eligible request?",
+    "target": "Mismatch / invalid: recompute",
+    "kind": "fallback",
+    "route": "orthogonal"
+  }
+]
