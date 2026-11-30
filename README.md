@@ -8,6 +8,8 @@ This repository is the public artifact for:
 
 The implementation is evaluated on a frozen CV32E40P RTL baseline. The repository contains the three configurations used in the paper, directed correctness tests, experiment drivers, frozen event/job-level data, routed FPGA reports, and the source used to render Figs. 1–6.
 
+The [illustrated architecture guide](figures/architecture/README.md) covers divider ownership on a banked core, square-root checkpoint recovery, and the return handshake in the released BSBC implementation.
+
 ## What is included
 
 | Path | Contents |
